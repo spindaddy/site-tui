@@ -1,8 +1,8 @@
 # site-tui
 
-Translate HTTPS websites into interactive terminal (TUI) applications.
+Translate HTTPS websites into interactive terminal apps — on a modern shell **or** over **telnet / serial** to a real retro machine.
 
-`site-tui` fetches a page, extracts its readable structure (headings, paragraphs, lists, links), and renders it as a navigable phosphor-green terminal app — follow links, go back, jump to a new URL, all from your CLI.
+Your Linux box fetches the page and serves a VT100-friendly text UI. The retro computer is just a terminal.
 
 ![site-tui demo](docs/demo.svg)
 
@@ -10,48 +10,104 @@ Translate HTTPS websites into interactive terminal (TUI) applications.
 
 ```bash
 pip install -e .
+
+# serial adapters
+pip install -e '.[serial]'
 ```
 
-Requires Python 3.10+ and an interactive terminal.
+Python 3.10+.
 
-## Usage
+## Quick start (local)
 
 ```bash
-# Open a site as a TUI
+# Modern Textual UI (local tty)
 site-tui https://example.com
 
-# Or as a module
-python -m site_tui https://info.cern.ch
+# VT100 classic UI (same UI used for telnet/serial — good for testing)
+site-tui --classic https://example.com
 
-# Dump the parsed document (no TUI; useful for pipes / debugging)
+# Dump parsed document
 site-tui --dump https://example.com
 ```
 
-### Keys
+## Serve a real retro machine
 
-| Key | Action |
-|-----|--------|
-| `Tab` / `Enter` | Focus and follow a link |
+### Telnet
+
+On the Linux box:
+
+```bash
+site-tui --telnet 2323 https://example.com
+# or bind explicitly:
+site-tui --telnet 0.0.0.0:2323 --cols 80 --rows 24 https://example.com
+```
+
+On the retro machine (or any telnet client):
+
+```text
+telnet <linux-box-ip> 2323
+```
+
+### Serial (RS-232 / USB-serial)
+
+```bash
+site-tui --serial /dev/ttyUSB0 --baud 9600 https://example.com
+
+# common flags for real hardware
+site-tui --serial /dev/ttyS0 --baud 2400 --mono --cols 80 --rows 24 \
+  https://example.com
+```
+
+Wire a null-modem cable (or USB-serial adapter) between the Linux box and the retro machine. Matching baud / 8N1 on both ends.
+
+### Classic keys (telnet, serial, `--classic`)
+
+| Input | Action |
+|-------|--------|
+| `1` … `N` + Enter | Follow numbered link |
 | `g` | Goto URL |
-| `b` | Back |
+| `b` / `f` | Back / Forward |
+| `n` / `p` | Next / previous page of text |
 | `r` | Reload |
-| `j` / `k` | Scroll down / up |
-| `q` | Quit |
+| `h` | Help |
+| `q` | Quit session |
 
-## How it works
+CR-only line endings (common on old gear) are fine.
 
-1. **Fetch** — `httpx` retrieves the HTTPS page (follows redirects).
-2. **Extract** — `readability-lxml` isolates main content; BeautifulSoup walks the DOM into a terminal document model.
-3. **Render** — Textual draws a CRT-styled TUI with focusable link buttons and history.
+## Architecture
 
-This is a *site → TUI translator*, not a full browser: no JavaScript execution, no CSS layout, no images. The goal is a usable text application shaped by the page’s structure.
+```text
+  Retro machine          Cable / LAN              Linux box
+ ┌──────────────┐      telnet or RS-232      ┌─────────────────────┐
+ │ VT100 / ANSI │  ←──────────────────────→  │ site-tui             │
+ │ terminal     │                             │  · fetch HTTPS       │
+ └──────────────┘                             │  · HTML → text model │
+                                              │  · classic VT100 UI  │
+                                              └─────────────────────┘
+```
+
+1. **Fetch** — `httpx` retrieves the page (redirects followed).
+2. **Extract** — readability + BeautifulSoup → headings, paragraphs, lists, links.
+3. **Serve** — classic VT100 UI over stdio, telnet, or serial (Textual UI for local modern terminals).
+
+No JavaScript, no images, no CSS layout — a usable text application shaped by the page.
+
+## Tips for real hardware
+
+- Prefer `--classic` / `--telnet` / `--serial` over the modern Textual UI.
+- Use `--mono` if ANSI color confuses the terminal.
+- Match `--cols` / `--rows` to the machine (often 80×24). Telnet clients that send NAWS override these.
+- Slow baud (≤2400): site-tui paces large screen paints so the UART stays ahead of the CRT.
+- Firewall: open the telnet port (`2323` by default in the examples) on the Linux box.
+- Permissions: your user must be in the `dialout` (Debian/Ubuntu) group to open `/dev/ttyUSB*`.
 
 ## Development
 
 ```bash
-pip install -e .
+pip install -e '.[dev]'
+pytest
 site-tui --dump https://example.com
-site-tui https://example.com
+site-tui --telnet 2323 https://example.com
 ```
 
 ## License
