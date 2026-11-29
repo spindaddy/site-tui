@@ -1,10 +1,12 @@
-"""Unit tests for telnet bind parsing and IAC handling."""
+"""Unit tests for telnet bind parsing, IAC handling, and classic backend nav."""
 
 from __future__ import annotations
 
+import io
 import socket
 import time
 
+from site_tui.backend import HttpBackend
 from site_tui.classic import ClassicConfig, ClassicSession
 from site_tui.model import Block, BlockKind, Page
 from site_tui.telnet_server import TelnetStream, parse_bind
@@ -20,9 +22,7 @@ def test_telnet_naws_and_payload():
     server, client = socket.socketpair()
     try:
         stream = TelnetStream(server)
-        # Fake NAWS: IAC SB NAWS 0 80 0 24 IAC SE
         naws = bytes([255, 250, 31, 0, 80, 0, 24, 255, 240])
-        # Plus a letter 'q' after
         client.sendall(naws + b"q")
         time.sleep(0.05)
         data = server.recv(4096)
@@ -36,9 +36,6 @@ def test_telnet_naws_and_payload():
 
 
 def test_classic_build_lines_number_links():
-    from site_tui.classic import ClassicSession
-    import io
-
     page = Page(
         url="https://example.com/",
         title="Example",
@@ -63,9 +60,30 @@ def test_classic_build_lines_number_links():
     assert link_map[1] == "https://example.com/next"
 
 
-def test_classic_follow_link_number(monkeypatch):
-    import io
+class _FakeBackend(HttpBackend):
+    name = "fake"
 
+    def __init__(self, pages: dict[str, Page]) -> None:
+        super().__init__()
+        self.pages = pages
+
+    def go(self, url: str) -> Page:
+        from site_tui.parse import normalize_url
+
+        url = normalize_url(url)
+        if self._url and self._url != url:
+            self._history.append(self._url)
+            self._future.clear()
+        page = self.pages[url]
+        self._url = page.url
+        return page
+
+    def reload(self) -> Page:
+        assert self._url
+        return self.pages[self._url]
+
+
+def test_classic_follow_link_number():
     pages = {
         "https://example.com/": Page(
             url="https://example.com/",
@@ -84,15 +102,6 @@ def test_classic_follow_link_number(monkeypatch):
         ),
     }
 
-    def fake_load(url: str) -> Page:
-        key = url if url in pages else url.rstrip("/")
-        if key not in pages and key + "/" in pages:
-            key = key + "/"
-        return pages[key]
-
-    monkeypatch.setattr("site_tui.classic.load_page", fake_load)
-
-    # Commands: follow link 1, then quit
     inbound = io.BytesIO(b"1\rq\r")
     outbound = io.BytesIO()
     sess = ClassicSession(
@@ -100,6 +109,7 @@ def test_classic_follow_link_number(monkeypatch):
         reader=inbound,
         writer=outbound,
         config=ClassicConfig(cols=40, rows=24, color=False),
+        backend=_FakeBackend(pages),
     )
     rc = sess.run()
     assert rc == 0

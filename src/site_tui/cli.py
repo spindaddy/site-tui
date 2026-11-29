@@ -14,16 +14,18 @@ def build_parser() -> argparse.ArgumentParser:
         prog="site-tui",
         description=(
             "Translate an HTTPS website into an interactive terminal (TUI) app. "
-            "Run locally, or serve over telnet/serial to a real retro machine."
+            "Optionally drive a real Chrome session on the Linux box while a "
+            "retro machine talks over telnet/serial."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 examples:
   site-tui https://example.com
-  site-tui --classic https://example.com
-  site-tui --telnet 2323 https://example.com
-  site-tui --serial /dev/ttyUSB0 --baud 9600 https://example.com
-  site-tui --dump https://example.com
+  site-tui --chrome --classic https://example.com
+  site-tui --chrome --telnet 2323 https://example.com
+  site-tui --chrome --serial /dev/ttyUSB0 --baud 9600 https://example.com
+  site-tui --chrome --cdp http://127.0.0.1:9222 https://example.com
+  site-tui --dump --chrome https://example.com
 """,
     )
     parser.add_argument(
@@ -41,6 +43,28 @@ examples:
         "--dump",
         action="store_true",
         help="Print the parsed terminal document to stdout instead of opening a UI",
+    )
+
+    chrome = parser.add_argument_group("chrome (real browser session)")
+    chrome.add_argument(
+        "--chrome",
+        action="store_true",
+        help="Drive a real Chrome browser; the TUI mirrors/controls that session",
+    )
+    chrome.add_argument(
+        "--headless",
+        action="store_true",
+        help="Run Chrome headless (default is headed so you can watch it)",
+    )
+    chrome.add_argument(
+        "--cdp",
+        metavar="URL",
+        help="Attach to an existing Chrome via CDP (e.g. http://127.0.0.1:9222)",
+    )
+    chrome.add_argument(
+        "--user-data-dir",
+        metavar="DIR",
+        help="Persistent Chrome profile directory",
     )
 
     remote = parser.add_argument_group("retro / remote access")
@@ -96,13 +120,15 @@ examples:
     return parser
 
 
-def dump_page(url: str) -> int:
-    from site_tui.parse import load_page
+def dump_page(url: str, backend=None) -> int:
     from site_tui.model import BlockKind
+    from site_tui.parse import load_page
 
-    page = load_page(url)
+    page = backend.go(url) if backend is not None else load_page(url)
     print(f"# {page.title}")
     print(f"# URL: {page.url}")
+    if backend is not None:
+        print(f"# BACKEND: {getattr(backend, 'name', 'unknown')}")
     if page.error:
         print(f"# ERROR: {page.error}")
         return 1
@@ -147,6 +173,25 @@ def _classic_config(args: argparse.Namespace):
     )
 
 
+def _build_backend(args: argparse.Namespace):
+    if not args.chrome and not args.cdp:
+        return None
+    from site_tui.chrome_backend import open_chrome_backend
+
+    headed = not args.headless
+    if args.cdp:
+        print(f"Attaching to Chrome via CDP {args.cdp}", flush=True)
+    elif headed:
+        print("Launching headed Chrome (TUI will remote-control it)…", flush=True)
+    else:
+        print("Launching headless Chrome…", flush=True)
+    return open_chrome_backend(
+        headed=headed,
+        cdp_url=args.cdp,
+        user_data_dir=args.user_data_dir,
+    )
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -159,52 +204,80 @@ def main(argv: list[str] | None = None) -> None:
             stream=sys.stderr,
         )
 
-    if args.dump:
-        raise SystemExit(dump_page(args.url))
-
     if args.telnet and args.serial:
         parser.error("use either --telnet or --serial, not both")
 
-    if args.telnet:
-        from site_tui.telnet_server import parse_bind, serve_telnet
+    wants_chrome = bool(args.chrome or args.cdp)
+    backend = None
 
-        host, port = parse_bind(args.telnet)
-        serve_telnet(args.url, host=host, port=port, config=_classic_config(args))
-        return
+    if args.dump:
+        backend = _build_backend(args) if wants_chrome else None
+        try:
+            code = dump_page(args.url, backend=backend)
+        finally:
+            if backend is not None:
+                backend.close()
+        raise SystemExit(code)
 
-    if args.serial:
-        from site_tui.serial_server import serve_serial
+    if wants_chrome:
+        backend = _build_backend(args)
 
-        serve_serial(
-            args.url,
-            device=args.serial,
-            baud=args.baud,
-            config=_classic_config(args),
-        )
-        return
+    try:
+        if args.telnet:
+            from site_tui.telnet_server import parse_bind, serve_telnet
 
-    if args.classic:
-        from site_tui.classic import run_classic_stdio
+            host, port = parse_bind(args.telnet)
+            # serve_telnet closes backend on exit
+            serve_telnet(
+                args.url,
+                host=host,
+                port=port,
+                config=_classic_config(args),
+                backend=backend,
+            )
+            backend = None
+            return
 
-        raise SystemExit(run_classic_stdio(args.url, _classic_config(args)))
+        if args.serial:
+            from site_tui.serial_server import serve_serial
 
-    # Modern Textual UI — needs a real local TTY.
-    if not sys.stdin.isatty() or not sys.stdout.isatty():
-        print(
-            "site-tui needs an interactive terminal.\n"
-            "  Local modern UI:  site-tui https://example.com\n"
-            "  VT100 classic:    site-tui --classic https://example.com\n"
-            "  Telnet server:    site-tui --telnet 2323 https://example.com\n"
-            "  Serial:           site-tui --serial /dev/ttyUSB0 --baud 9600 https://example.com\n"
-            "  Dump only:        site-tui --dump https://example.com",
-            file=sys.stderr,
-        )
-        raise SystemExit(2)
+            serve_serial(
+                args.url,
+                device=args.serial,
+                baud=args.baud,
+                config=_classic_config(args),
+                backend=backend,
+            )
+            backend = None
+            return
 
-    from site_tui.app import SiteTuiApp
+        if args.classic:
+            from site_tui.classic import run_classic_stdio
 
-    app = SiteTuiApp(args.url)
-    app.run()
+            raise SystemExit(
+                run_classic_stdio(args.url, _classic_config(args), backend=backend)
+            )
+
+        if not sys.stdin.isatty() or not sys.stdout.isatty():
+            print(
+                "site-tui needs an interactive terminal.\n"
+                "  Local modern UI:  site-tui https://example.com\n"
+                "  Chrome + classic: site-tui --chrome --classic https://example.com\n"
+                "  Telnet + Chrome:  site-tui --chrome --telnet 2323 https://example.com\n"
+                "  Serial + Chrome:  site-tui --chrome --serial /dev/ttyUSB0 https://example.com\n"
+                "  Dump only:        site-tui --dump --chrome https://example.com",
+                file=sys.stderr,
+            )
+            raise SystemExit(2)
+
+        from site_tui.app import SiteTuiApp
+
+        app = SiteTuiApp(args.url, backend=backend)
+        backend = None  # app closes on unmount
+        app.run()
+    finally:
+        if backend is not None:
+            backend.close()
 
 
 if __name__ == "__main__":

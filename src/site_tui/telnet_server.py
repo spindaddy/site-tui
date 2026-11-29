@@ -12,6 +12,7 @@ import logging
 import socket
 import threading
 
+from site_tui.backend import PageBackend
 from site_tui.classic import ClassicConfig, ClassicSession
 
 log = logging.getLogger("site_tui.telnet")
@@ -197,6 +198,7 @@ def _handle_client(
     addr: tuple,
     url: str,
     base_config: ClassicConfig,
+    backend: PageBackend | None = None,
 ) -> None:
     peer = f"{addr[0]}:{addr[1]}"
     log.info("connect %s", peer)
@@ -233,6 +235,7 @@ def _handle_client(
             reader=_SocketFile(stream, "rb"),  # type: ignore[arg-type]
             writer=_SocketFile(stream, "wb"),  # type: ignore[arg-type]
             config=cfg,
+            backend=backend,
             log=lambda m: log.info("[%s] %s", peer, m),
         )
         session.run()
@@ -248,22 +251,26 @@ def serve_telnet(
     host: str = "0.0.0.0",
     port: int = 2323,
     config: ClassicConfig | None = None,
+    backend: PageBackend | None = None,
 ) -> None:
     """Block forever, accepting telnet clients."""
     config = config or ClassicConfig()
+    engine = getattr(backend, "name", "http") if backend else "http"
     server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     server.bind((host, port))
     server.listen(5)
-    log.info("telnet listening on %s:%s  start=%s", host, port, url)
-    print(f"site-tui telnet server on {host}:{port}  (Ctrl-C to stop)", flush=True)
+    log.info("telnet listening on %s:%s  start=%s backend=%s", host, port, url, engine)
+    print(f"site-tui telnet server on {host}:{port}  [{engine}]  (Ctrl-C to stop)", flush=True)
     print(f"  from the retro box:  telnet <linux-host> {port}", flush=True)
+    if engine == "chrome":
+        print("  Chrome on this Linux box mirrors every navigation.", flush=True)
     try:
         while True:
             sock, addr = server.accept()
             t = threading.Thread(
                 target=_handle_client,
-                args=(sock, addr, url, config),
+                args=(sock, addr, url, config, backend),
                 daemon=True,
             )
             t.start()
@@ -271,6 +278,8 @@ def serve_telnet(
         print("\nStopping.", flush=True)
     finally:
         server.close()
+        if backend is not None:
+            backend.close()
 
 
 def parse_bind(value: str) -> tuple[str, int]:

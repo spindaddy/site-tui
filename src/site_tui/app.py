@@ -11,8 +11,9 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.reactive import reactive
 from textual.widgets import Button, Footer, Input, Label, LoadingIndicator, Static
 
+from site_tui.backend import HttpBackend, PageBackend
 from site_tui.model import Block, BlockKind, Page
-from site_tui.parse import load_page, normalize_url
+from site_tui.parse import normalize_url
 from site_tui.styles import APP_CSS
 
 
@@ -52,20 +53,24 @@ class SiteTuiApp(App[None]):
     page_title: reactive[str] = reactive("site-tui")
     status_text: reactive[str] = reactive("Ready")
 
-    def __init__(self, start_url: str) -> None:
+    def __init__(
+        self,
+        start_url: str,
+        backend: PageBackend | None = None,
+    ) -> None:
         super().__init__()
         self.start_url = normalize_url(start_url)
-        self._history: list[str] = []
-        self._future: list[str] = []
+        self._backend: PageBackend = backend or HttpBackend()
         self._page: Page | None = None
         self._loading = False
 
     def compose(self) -> ComposeResult:
+        engine = getattr(self._backend, "name", "http")
         with Vertical(id="chrome"):
             with Horizontal():
                 yield Label("SITE-TUI", id="brand")
                 yield Label(self.start_url, id="url-display")
-                yield Label("", id="meta")
+                yield Label(engine, id="meta")
         with Vertical(id="goto-bar"):
             yield Input(
                 placeholder="Enter URL and press Enter…",
@@ -76,7 +81,13 @@ class SiteTuiApp(App[None]):
         yield Footer()
 
     def on_mount(self) -> None:
-        self.navigate(self.start_url, push_history=True)
+        self._navigate(self.start_url)
+
+    def on_unmount(self) -> None:
+        try:
+            self._backend.close()
+        except Exception:
+            pass
 
     def watch_current_url(self, url: str) -> None:
         try:
@@ -93,24 +104,51 @@ class SiteTuiApp(App[None]):
         except Exception:
             pass
 
-    def navigate(self, url: str, *, push_history: bool) -> None:
-        url = normalize_url(url)
-        if push_history and self.current_url:
-            self._history.append(self.current_url)
-            self._future.clear()
-        self.current_url = url
-        self._load(url)
+    def _navigate(self, url: str) -> None:
+        self.current_url = normalize_url(url)
+        self._load_go(url)
 
     @work(exclusive=True, thread=True)
-    def _load(self, url: str) -> None:
-        self._loading = True
+    def _load_go(self, url: str) -> None:
         self.call_from_thread(self._show_loading, url)
-        page = load_page(url)
+        page = self._backend.go(url)
         self.call_from_thread(self._render_page, page)
-        self._loading = False
+
+    @work(exclusive=True, thread=True)
+    def _load_follow(self, href: str) -> None:
+        self.call_from_thread(self._show_loading, href)
+        click = getattr(self._backend, "click_href", None)
+        page = click(href) if callable(click) else self._backend.go(href)
+        self.call_from_thread(self._render_page, page)
+
+    @work(exclusive=True, thread=True)
+    def _load_back(self) -> None:
+        self.call_from_thread(self._show_loading, "back")
+        page = self._backend.back()
+        if page is None:
+            self.call_from_thread(setattr, self, "status_text", "No history")
+            return
+        self.call_from_thread(self._render_page, page)
+
+    @work(exclusive=True, thread=True)
+    def _load_forward(self) -> None:
+        self.call_from_thread(self._show_loading, "forward")
+        page = self._backend.forward()
+        if page is None:
+            self.call_from_thread(setattr, self, "status_text", "No forward history")
+            return
+        self.call_from_thread(self._render_page, page)
+
+    @work(exclusive=True, thread=True)
+    def _load_reload(self) -> None:
+        self.call_from_thread(self._show_loading, self.current_url or "reload")
+        page = self._backend.reload()
+        self.call_from_thread(self._render_page, page)
 
     def _show_loading(self, url: str) -> None:
-        self.status_text = f"Fetching {urlparse(url).netloc or url}…"
+        engine = getattr(self._backend, "name", "http")
+        label = urlparse(url).netloc or url
+        self.status_text = f"[{engine}] Loading {label}…"
         body = self.query_one("#body", VerticalScroll)
         body.remove_children()
         body.mount(LoadingIndicator())
@@ -119,10 +157,11 @@ class SiteTuiApp(App[None]):
         self._page = page
         self.current_url = page.url
         self.page_title = page.title
-        self.status_text = page.summary_line()
+        engine = getattr(self._backend, "name", "http")
+        self.status_text = f"[{engine}] {page.summary_line()}"
 
         try:
-            self.query_one("#meta", Label).update(page.title[:48])
+            self.query_one("#meta", Label).update(f"{engine} · {page.title[:40]}")
         except Exception:
             pass
 
@@ -174,29 +213,16 @@ class SiteTuiApp(App[None]):
     def on_link_pressed(self, event: Button.Pressed) -> None:
         btn = event.button
         if isinstance(btn, LinkButton):
-            self.navigate(btn.href, push_history=True)
+            self._load_follow(btn.href)
 
     def action_back(self) -> None:
-        if not self._history:
-            self.status_text = "No history"
-            return
-        self._future.append(self.current_url)
-        url = self._history.pop()
-        self.current_url = url
-        self._load(url)
+        self._load_back()
 
     def action_forward(self) -> None:
-        if not self._future:
-            self.status_text = "No forward history"
-            return
-        self._history.append(self.current_url)
-        url = self._future.pop()
-        self.current_url = url
-        self._load(url)
+        self._load_forward()
 
     def action_reload(self) -> None:
-        if self.current_url:
-            self._load(self.current_url)
+        self._load_reload()
 
     def action_toggle_goto(self) -> None:
         bar = self.query_one("#goto-bar")
@@ -227,4 +253,4 @@ class SiteTuiApp(App[None]):
         if not url:
             return
         self.query_one("#goto-bar").remove_class("visible")
-        self.navigate(url, push_history=True)
+        self._navigate(url)

@@ -13,8 +13,9 @@ from dataclasses import dataclass, field
 from typing import BinaryIO, Callable
 from urllib.parse import urlparse
 
+from site_tui.backend import HttpBackend, PageBackend
 from site_tui.model import Block, BlockKind, Page
-from site_tui.parse import load_page, normalize_url
+from site_tui.parse import normalize_url
 
 # ANSI helpers (safe no-ops if the client ignores them)
 ESC = "\x1b"
@@ -45,12 +46,12 @@ class ClassicSession:
     reader: BinaryIO
     writer: BinaryIO
     config: ClassicConfig = field(default_factory=ClassicConfig)
+    backend: PageBackend | None = None
     log: Callable[[str], None] = field(default=lambda _m: None)
 
     def __post_init__(self) -> None:
         self.start_url = normalize_url(self.start_url)
-        self._history: list[str] = []
-        self._future: list[str] = []
+        self._backend: PageBackend = self.backend or HttpBackend()
         self._page: Page | None = None
         self._url = self.start_url
         self._scroll = 0
@@ -169,7 +170,8 @@ class ClassicSession:
 
         host = urlparse(page.url).netloc or page.url
         title = page.title[: max(10, cols - 12)]
-        lines.append(f"{b}SITE-TUI{r}  {d}{host}{r}")
+        engine = getattr(self._backend, "name", "http")
+        lines.append(f"{b}SITE-TUI{r}  {d}{host}{r}  [{engine}]")
         lines.append(f"{g}{title}{r}")
         lines.append(g + "-" * min(cols - 1, 78) + r)
         lines.append("")
@@ -254,28 +256,38 @@ class ClassicSession:
             more = f"  lines {self._scroll + 1}-{self._scroll + len(slice_)}/{total}"
         self._write(f"{d}{more}{r}\n")
 
-    def _load(self, url: str, *, push: bool) -> None:
-        url = normalize_url(url)
-        if push and self._url and self._url != url:
-            self._history.append(self._url)
-            self._future.clear()
-        self._url = url
-        g, r = self._c(GREEN)
-        self._write(CLEAR + f"{g}Fetching {url} ...{r}\n")
-        page = load_page(url)
+    def _apply_page(self, page: Page) -> None:
         self._page = page
         self._url = page.url
         self._lines, self._link_map = self._build_lines(page)
         self._scroll = 0
         self._paint()
 
+    def _go(self, url: str) -> None:
+        url = normalize_url(url)
+        g, r = self._c(GREEN)
+        self._write(CLEAR + f"{g}Loading {url} ...{r}\n")
+        page = self._backend.go(url)
+        self._apply_page(page)
+
+    def _follow(self, href: str) -> None:
+        g, r = self._c(GREEN)
+        self._write(CLEAR + f"{g}Following link ...{r}\n")
+        click = getattr(self._backend, "click_href", None)
+        page = click(href) if callable(click) else self._backend.go(href)
+        self._apply_page(page)
+
     # --- main loop -------------------------------------------------------
 
     def run(self) -> int:
-        self.log(f"classic session start url={self.start_url} term={self.config.term}")
+        engine = getattr(self._backend, "name", "http")
+        self.log(
+            f"classic session start url={self.start_url} "
+            f"term={self.config.term} backend={engine}"
+        )
         try:
             self._write(SHOW_CURSOR)
-            self._load(self.start_url, push=False)
+            self._go(self.start_url)
             while True:
                 cmd = self._read_command()
                 if cmd is None:
@@ -304,25 +316,26 @@ class ClassicSession:
             self._write("Bye.\n")
             return False
         if low in {"b", "back"}:
-            if not self._history:
+            page = self._backend.back()
+            if page is None:
                 self._write("No history.\n")
                 time.sleep(0.4)
                 self._paint()
                 return True
-            self._future.append(self._url)
-            self._load(self._history.pop(), push=False)
+            self._apply_page(page)
             return True
         if low in {"f", "forward"}:
-            if not self._future:
+            page = self._backend.forward()
+            if page is None:
                 self._write("No forward history.\n")
                 time.sleep(0.4)
                 self._paint()
                 return True
-            self._history.append(self._url)
-            self._load(self._future.pop(), push=False)
+            self._apply_page(page)
             return True
         if low in {"r", "reload"}:
-            self._load(self._url, push=False)
+            page = self._backend.reload()
+            self._apply_page(page)
             return True
         if low in {"n", "pgdn", "j"}:
             self._scroll += self._page_window()
@@ -341,7 +354,7 @@ class ClassicSession:
                 return False
             url = url.strip()
             if url:
-                self._load(url, push=True)
+                self._go(url)
             else:
                 self._paint()
             return True
@@ -353,10 +366,10 @@ class ClassicSession:
                 time.sleep(0.5)
                 self._paint()
                 return True
-            self._load(href, push=True)
+            self._follow(href)
             return True
         if "://" in c or c.startswith("www."):
-            self._load(c, push=True)
+            self._go(c)
             return True
 
         self._write(f"Unknown command: {c!r}  (h for help)\n")
@@ -367,9 +380,10 @@ class ClassicSession:
     def _help(self) -> None:
         g, r = self._c(GREEN)
         b, _ = self._c(BRIGHT)
+        engine = getattr(self._backend, "name", "http")
         self._write(CLEAR)
-        self._write(f"{b}SITE-TUI HELP{r}\n\n")
-        self._write(f"{g}  <number>{r}   Follow numbered link\n")
+        self._write(f"{b}SITE-TUI HELP{r}  [{engine}]\n\n")
+        self._write(f"{g}  <number>{r}   Follow numbered link (drives Chrome when --chrome)\n")
         self._write(f"{g}  g{r}          Goto URL\n")
         self._write(f"{g}  b / f{r}      Back / Forward\n")
         self._write(f"{g}  n / p{r}      Next / previous page of text\n")
@@ -380,9 +394,12 @@ class ClassicSession:
         self._paint()
 
 
-def run_classic_stdio(url: str, config: ClassicConfig | None = None) -> int:
+def run_classic_stdio(
+    url: str,
+    config: ClassicConfig | None = None,
+    backend: PageBackend | None = None,
+) -> int:
     """Run classic browser on stdin/stdout (local or inetd-style)."""
-    # Use binary buffers; accept text stdin by wrapping.
     stdin = sys.stdin.buffer
     stdout = sys.stdout.buffer
     session = ClassicSession(
@@ -390,5 +407,6 @@ def run_classic_stdio(url: str, config: ClassicConfig | None = None) -> int:
         reader=stdin,
         writer=stdout,
         config=config or ClassicConfig(),
+        backend=backend,
     )
     return session.run()
