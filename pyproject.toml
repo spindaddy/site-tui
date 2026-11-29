@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "site-tui"
+version = "0.1.0"
+description = "Translate HTTPS websites into interactive terminal (TUI) applications"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+authors = [{ name = "spindaddy" }]
+keywords = ["tui", "terminal", "browser", "cli", "textual"]
+dependencies = [
+    "textual>=0.80.0",
+    "httpx>=0.27.0",
+    "beautifulsoup4>=4.12.0",
+    "lxml>=5.0.0",
+    "readability-lxml>=0.8.1",
+]
+
+[project.scripts]
+site-tui = "site_tui.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/spindaddy/site-tui"
+Repository = "https://github.com/spindaddy/site-tui"
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "pytest-asyncio>=0.23"]
+
+[tool.hatch.build.targets.wheel.sources]
+"src" = ""
+
+[tool.hatch.build.targets.sdist]
+include = ["src/site_tui", "README.md", "LICENSE", "docs", "tests"]
