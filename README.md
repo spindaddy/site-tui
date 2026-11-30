@@ -94,6 +94,23 @@ Without `--chrome`, site-tui falls back to a plain HTTP fetch (no JS).
 - User must be in the `dialout` group for `/dev/ttyUSB*`.
 - One shared Chrome session is remote-controlled by whatever client is connected.
 
+## Deploy on spindaddy-desktop (Linux)
+
+On the desktop machine:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/spindaddy/site-tui/cursor/site-tui-cli-8678/scripts/install-desktop.sh | bash
+# or, from a clone:
+./scripts/install-desktop.sh
+
+systemctl --user daemon-reload
+systemctl --user enable --now site-tui.service
+```
+
+That launches headed Chrome on the desktop and listens for telnet on port **2323**. Point the retro terminal at `telnet <spindaddy-desktop-ip> 2323`.
+
+To have a Cloud Agent finish the install for you: start a worker in the site-tui checkout on that box (`agent worker start --name spindaddy-desktop` from `~/src/site-tui`), then run an agent on **spindaddy-desktop**.
+
 ## Development
 
 ```bash

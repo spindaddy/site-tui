@@ -1,0 +1,20 @@
+# Example user systemd unit for spindaddy-desktop.
+# Prefer scripts/install-desktop.sh which writes a customized copy under
+# ~/.config/systemd/user/site-tui.service
+
+[Unit]
+Description=site-tui (Chrome + telnet for retro terminals)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/src/site-tui
+ExecStart=%h/.local/bin/site-tui --chrome --telnet 0.0.0.0:2323 --cols 80 --rows 24 https://example.com
+Restart=on-failure
+RestartSec=3
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=DISPLAY=:0
+
+[Install]
+WantedBy=default.target
